@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: liqwatch
+    env: python
+    plan: free
+    buildCommand: "echo 'stdlib only — nothing to build'"
+    startCommand: "LIQWATCH_HOST=0.0.0.0 LIQWATCH_PORT=$PORT LIQWATCH_MODE=replay python3 run.py"
+    healthCheckPath: /api/health
+    envVars:
+      - key: LIQWATCH_MODE
+        value: replay
+      - key: LIQWATCH_VENUE
+        value: velocity

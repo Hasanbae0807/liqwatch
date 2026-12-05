@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LiqWatch — Velocity Liquidation Radar</title>
+<style>
+  :root { --bg:#0b0e14; --panel:#131722; --line:#232838; --txt:#dbe2f0;
+          --dim:#8a94a8; --red:#ff5470; --amber:#ffb454; --green:#3ddc97; --blue:#5aa9ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt);
+         font:14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  header { padding:14px 20px; border-bottom:1px solid var(--line);
+           display:flex; flex-wrap:wrap; gap:10px; align-items:baseline; }
+  header h1 { font-size:20px; margin:0; }
+  header h1 span { color:var(--red); }
+  .badge { border:1px solid var(--line); border-radius:20px; padding:2px 10px;
+           font-size:12px; color:var(--dim); }
+  .badge.live { color:var(--green); border-color:var(--green); }
+  .badge.replay { color:var(--amber); border-color:var(--amber); }
+  main { padding:16px 20px; display:grid; gap:16px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; }
+  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .kpi .v { font-size:22px; font-weight:700; }
+  .kpi .l { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.06em; }
+  .grid { display:grid; grid-template-columns:1.6fr 1fr; gap:16px; }
+  @media (max-width: 900px) { .grid { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .panel h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em;
+              color:var(--dim); margin:2px 0 10px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--dim); font-weight:600; }
+  td.num, th.num { text-align:right; }
+  .hbar { display:inline-block; width:64px; height:8px; background:#2a3042;
+          border-radius:4px; vertical-align:middle; overflow:hidden; }
+  .hbar i { display:block; height:100%; background:var(--red); }
+  .tag { font-size:11px; border-radius:4px; padding:1px 6px; background:#2a3042; color:var(--dim); }
+  .tag.bank { background:#4a1626; color:var(--red); }
+  .cluster { border:1px solid var(--red); border-radius:8px; padding:8px 10px; margin-bottom:8px;
+             background:#2a1119; }
+  .cluster .t { color:var(--red); font-weight:700; }
+  .ok { color:var(--dim); }
+  a { color:var(--blue); text-decoration:none; }
+  .short { max-width:130px; overflow:hidden; text-overflow:ellipsis; display:inline-block; vertical-align:bottom; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Liq<span>Watch</span></h1>
+  <span class="badge" id="modeBadge">…</span>
+  <span class="badge" id="venueBadge">…</span>
+  <span class="badge" id="srcBadge">connecting…</span>
+  <span style="color:var(--dim);font-size:12px">Read-only liquidation radar for Solana perps — no execution, no funds, no signing.</span>
+</header>
+<main>
+  <section class="kpis">
+    <div class="kpi"><div class="v" id="kEvents">–</div><div class="l">Liquidations tracked</div></div>
+    <div class="kpi"><div class="v" id="kNotional">–</div><div class="l">Total notional (USDT)</div></div>
+    <div class="kpi"><div class="v" id="kUsers">–</div><div class="l">Accounts liquidated</div></div>
+    <div class="kpi"><div class="v" id="kBank">–</div><div class="l">Bankruptcies</div></div>
+    <div class="kpi"><div class="v" id="kClusters">–</div><div class="l">Clusters detected</div></div>
+    <div class="kpi"><div class="v" id="kLargest">–</div><div class="l">Largest single liquidation</div></div>
+  </section>
+  <section class="grid">
+    <div class="panel">
+      <h2>Live liquidation feed</h2>
+      <table><thead><tr>
+        <th>Time</th><th>Type</th><th>Market</th><th>Account</th>
+        <th class="num">Notional</th><th class="num">Oracle</th><th>Health</th><th></th>
+      </tr></thead><tbody id="feed"></tbody></table>
+    </div>
+    <div>
+      <div class="panel" style="margin-bottom:16px">
+        <h2>⚠ Cluster / cascade alerts</h2>
+        <div id="clusters"><span class="ok">No clusters yet.</span></div>
+      </div>
+      <div class="panel">
+        <h2>Per-market aggregates</h2>
+        <table><thead><tr><th>Market</th><th class="num">Count</th>
+        <th class="num">Notional</th><th class="num">Bankrupt</th></tr></thead>
+        <tbody id="markets"></tbody></table>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fmt$ = n => '$' + n.toLocaleString('en-US', {maximumFractionDigits: 0});
+const short = a => a ? a.slice(0, 6) + '…' + a.slice(-4) : '';
+const time = ts => new Date(ts * 1000).toLocaleTimeString('en-GB');
+
+async function tick() {
+  try {
+    const [st, ev, status] = await Promise.all([
+      fetch('/api/stats').then(r => r.json()),
+      fetch('/api/events?limit=40').then(r => r.json()),
+      fetch('/api/status').then(r => r.json()),
+    ]);
+    const mb = $('modeBadge');
+    mb.textContent = status.mode.toUpperCase() + (status.synthetic ? ' · synthetic data' : '');
+    mb.className = 'badge ' + (status.mode === 'live' ? 'live' : 'replay');
+    $('venueBadge').textContent = status.venue;
+    $('srcBadge').textContent = status.last_error ? 'source error: ' + status.last_error
+      : (status.mode === 'live' ? 'polled ' + new Date(status.last_poll_ts * 1000).toLocaleTimeString('en-GB')
+                                : 'replay cycle ' + status.cycle + ' · ' + status.file);
+    $('kEvents').textContent = st.events_tracked;
+    $('kNotional').textContent = fmt$(st.total_notional_usd);
+    $('kUsers').textContent = st.unique_users_liquidated;
+    $('kBank').textContent = st.bankruptcies;
+    $('kClusters').textContent = st.clusters.length;
+    $('kLargest').textContent = st.largest_liquidation ? fmt$(st.largest_liquidation.notional_usd) : '–';
+    $('feed').innerHTML = ev.events.map(e => `<tr>
+      <td>${time(e.ts)}</td><td>${e.liquidation_type}</td><td>${e.market_symbol}</td>
+      <td><span class="short" title="${e.user}">${short(e.user)}</span></td>
+      <td class="num">${fmt$(e.notional_usd)}</td>
+      <td class="num">${e.oracle_price ? e.oracle_price.toFixed(2) : '–'}</td>
+      <td><span class="hbar"><i style="width:${e.health}%"></i></span> ${e.health}</td>
+      <td>${e.bankrupt ? '<span class="tag bank">BANKRUPT</span>' : ''}</td></tr>`).join('');
+    $('markets').innerHTML = st.markets.map(m => `<tr>
+      <td>${m.market}</td><td class="num">${m.count}</td>
+      <td class="num">${fmt$(m.notional_usd)}</td><td class="num">${m.bankruptcies}</td></tr>`).join('');
+    $('clusters').innerHTML = st.clusters.length ? st.clusters.slice(0, 5).map(c => `
+      <div class="cluster"><span class="t">CASCADE ${time(c.bucket_ts)}</span> —
+      ${c.count} liquidations, ${fmt$(c.notional_usd)} notional in 60s
+      (top: ${c.top_market}${c.surge_x ? ', ' + c.surge_x + '× baseline' : ''},
+      ${c.bankruptcies} bankruptcies)</div>`).join('')
+      : '<span class="ok">No clusters yet.</span>';
+  } catch (err) { $('srcBadge').textContent = 'dashboard fetch error: ' + err; }
+}
+tick(); setInterval(tick, 2000);
+</script>
+</body>
+</html>
